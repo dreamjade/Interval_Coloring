@@ -6,6 +6,7 @@ from array import array
 
 
 def verify(n,path):
+    if not __debug__: raise SystemExit('verify.py relies on assert statements; run it without python -O')
     assert n>=2 and n%2==0
     q=(n-1).bit_length()
     W=2*n-2-q-int(3*(1<<q)<4*n<4*(1<<q))

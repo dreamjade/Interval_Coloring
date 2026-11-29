@@ -4,15 +4,14 @@ Companion repository to **Yu-Chia Lin**, *The Takagi Function and the Maximum Sp
 
 ## Overview
 
-An **interval $w$-coloring** of a graph $G$ is a proper edge-coloring with colors $1, \dots, w$ (each used at least once) such that the colors incident to every nonisolated vertex form a contiguous integer interval. Writing $\mathcal{T}(x) = \sum_{j=0}^{\infty} 2^{-j} \operatorname{dist}(2^j x, \mathbb{Z})$ for the Takagi function and
-$$D(n) = \lceil n\mathcal{T}(1/n) \rceil = q + \mathbf{1}_{\{3\cdot 2^{q-2} < n < 2^q\}}, \qquad q = \lceil \log_2 n \rceil,$$
-this work establishes:
+An **interval $w$-coloring** of a graph $G$ is a proper edge-coloring with colors $1, \dots, w$ (each used at least once) such that the colors incident to every nonisolated vertex form a contiguous integer interval. Let
 
-- **Universal upper bound:** Every interval-colorable simple graph $G$ on $n \ge 2$ vertices with at least one edge satisfies
-  $$W(G) \le 2n - 2 - \lceil n\mathcal{T}(1/n) \rceil = 2n - 2 - D(n).$$
-- **Exact maximum span for even complete graphs:** For every even $n = 2g \ge 2$,
-  $$W(K_{2g}) = 2n - 2 - D(n) = 4g - 3 - \lceil g\mathcal{T}(1/g) \rceil = 4g - 3 - D(g),$$
-  resolving the 1990 problem on $W(K_{2g})$ with a deterministic $O(n^2)$-time and $O(n^2)$-space construction.
+$$\mathcal{T}(x) = \sum_{j=0}^{\infty} 2^{-j}\,\mathrm{dist}(2^j x, \mathbb{Z})$$
+
+denote the Takagi function, and set $q = \lceil \log_2 n \rceil$ and $D(n) = \lceil n\mathcal{T}(1/n) \rceil$, which equals $q + 1$ when $3 \cdot 2^{q-2} < n < 2^q$ and equals $q$ otherwise. This work establishes:
+
+- **Universal upper bound:** Every interval-colorable simple graph $G$ on $n \ge 2$ vertices with at least one edge satisfies $W(G) \le 2n - 2 - D(n)$.
+- **Exact maximum span for even complete graphs:** For every even $n = 2g \ge 2$, $W(K_{2g}) = 2n - 2 - D(n) = 4g - 3 - D(g)$, resolving the 1990 problem on $W(K_{2g})$ with a deterministic $O(n^2)$-time and $O(n^2)$-space construction.
 
 All mathematical results in the paper are proved analytically and do not rely on computational verification.
 

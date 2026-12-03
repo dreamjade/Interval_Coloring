@@ -4,7 +4,7 @@ Companion code for **Yu-Chia Lin**, *The Takagi Function and the Maximum Span of
 
 ## Files
 
-- `interval_coloring.tex`, `Interval_Coloring.pdf`: manuscript.
+- `Interval_Coloring.pdf`: manuscript.
 - `construct.py`: directed prefix scan, reflection and gluing, directed doubling, residual factorization, complete-graph lift, and Latin-square completion (enforces internal invariants via explicit exceptions, safe under `python -O`).
 - `verify.py`: standalone verifier using explicit exceptions (`ValueError`, safe under `python -O`), without constructor imports, hashing, or comparison sorting.
 - `test.py`: finite regression suite (uses explicit exceptions rather than `assert`, so `python -O test.py` also executes every check).

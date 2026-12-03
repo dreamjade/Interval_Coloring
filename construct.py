@@ -1,346 +1,384 @@
-"""Deterministic constructive algorithm for the manuscript. Python 3, standard library.
-The fast path uses indexed arrays and O(g^2) aggregate GL operations.
+"""Construct optimal interval colorings and split Latin squares.
+
+Reference implementation of the directed packing in the manuscript.
+Deterministic O(n^2) time and space in the word-RAM model.
+Vertices are numbered from 0; edge colors start at 1.
 """
-from array import array
+
+import argparse
+import csv
 from collections import deque
-import argparse, csv, json, sys, time
-def L2(i):
- if i<=1:return 0
- k=(i-1).bit_length()
- return (k+1)*i-(1<<k)
-def profile(g,C):
- q=(g-1).bit_length();P=1<<(q-2);D=q+(g>3*P)
- H=[max(L2(i),2*(D*i-C)+L2(g-i)) for i in range(g+1)]
- Q=[x//2 for x in H];ell=[None]+[Q[i]-Q[i-1] for i in range(1,g+1)];r=[0]+[1+ell[i]-ell[i+1] for i in range(1,g)]
- return D,H,ell,r
-
-def audit(g,C):
- D,H,e,r=profile(g,C)
- assert e[1]==0 and e[g]==D,(g,C,'P1')
- assert all(v in (0,1,2) for v in r),(g,C,'P2')
- assert r[1:4]==r[-3:]==[0,1,0],(g,C,'P3',r)
- cuts=[i for i in range(1,g) if r[i]]
- assert all(j-i>=max(r[i],r[j]) for i,j in zip(cuts,cuts[1:])),(g,C,'P4')
- pts=[0]
- for c in cuts:
-  while c-pts[-1]>2:pts.append(pts[-1]+1)
-  pts.append(c)
- for s,t in zip(pts,pts[1:]):
-  if s==0:continue
-  if t-s==1:
-   c=2*t-1
-   if c<g and r[c]:assert e[c]>=e[t]+1,(g,C,'M1',s,t,c,e,r)
-  elif t-s==2:
-   c=2*s+1
-   if any(r[i] for i in range(c,min(c+3,g))):assert e[c]>=e[t] and (e[c]>e[t] or r[c]<=1),(g,C,'M2',s,t,c,e,r)
- return r
+from itertools import combinations
 
 
-def deficit(g):
-    q=(g-1).bit_length()
-    return q+int(4*g>3*(1<<q) and g<(1<<q))
+def is_int(x):
+    return isinstance(x, int) and not isinstance(x, bool)
 
 
-def capacity(g,x,y):
-    return 2 if x+y<g-1 else int(x+y==g-1)
+def deficit(n):
+    """D(n), computed without floating-point arithmetic."""
+    if not is_int(n) or n < 1:
+        raise ValueError("order must be a positive integer")
+    q = (n - 1).bit_length()
+    return q + int(3 * (1 << q) < 4 * n < 4 * (1 << q))
 
 
-def block_gl(g,r,fast=True):
-    """Return block endpoints, colored edge occurrences, and operation counts.
-    Edges are [cut, block-start, block-start]. Internal edges are encoded as loops.
-    The slow path is the identical greedy rule with a backwards linear scan.
+def profile(g, upper=False):
+    """Rounded dyadic cut multiplicities and pre-pay indicators."""
+    if not is_int(g) or g < 7 or g % 2 == 0:
+        raise ValueError("profile requires an odd integer g >= 7")
+    d = deficit(g)
+    tau = (g * d + bool(upper)) // 2
+
+    def twice_L(x):
+        if x <= 1:
+            return 0
+        k = (x - 1).bit_length()
+        return (k + 1) * x - (1 << k)
+
+    Q = [max(twice_L(i), 2 * (d * i - tau) + twice_L(g - i)) // 2
+         for i in range(g + 1)]
+    ell = [0] + [Q[i] - Q[i - 1] for i in range(1, g + 1)]
+    r = [0] + [1 + ell[i] - ell[i + 1] for i in range(1, g)]
+    pre = [False] * g
+    for c in range(3, g, 2):
+        pre[c] = r[c] > 0 and ell[c] == ell[(c + 1) // 2]
+    return r, pre
+
+
+def one_side(g, upper=False):
+    """Regular prefix digraphs in the strict half-digraph, for odd g >= 7.
+
+    Each stack contains unused positions in ONE directional capacity pool.
+    The proof permits at most one temporarily skipped position per scan.
     """
-    cuts=[c for c in range(1,g) if r[c]]
-    pts=[0]
-    for c in cuts:
-        while c-pts[-1]>2: pts.append(pts[-1]+1)
-        pts.append(c)
-    sizes=[t-s for s,t in zip(pts,pts[1:])]; K=len(sizes)
-    C=[[0]*K for _ in cuts]; edges=[]
-    probes=visits=pushes=pops=0; first=0
-    for k,b in enumerate(sizes):
-        s,t=pts[k:k+2]
-        inside=capacity(g,s,s+1) if b==2 else 0
-        rem=[sum(capacity(g,x,y) for x in range(pts[p],pts[p+1]) for y in range(s,t)) for p in range(k)]
-        # Stack represents nonexhausted columns with start <= current a(c).
-        stack=[]; frontier=0
-        while first<len(cuts) and cuts[first]<=s: first+=1
-        for j in range(first,len(cuts)):
-            c=cuts[j]; R=r[c]; row=C[j]; visits+=1
-            dm=R*(max(0,c-2*s)-max(0,c-2*t))
-            d=min(inside,R*b,dm,2*R*b-dm); inside-=d
-            need=2*R*b-dm-d; u=dm-d
-            assert need>=0 and 0<=u<=2*R*b
-            edges.extend([c,s,s] for _ in range(d))
-            if fast:
-                a=min(s,c-s)
-                while frontier<k and pts[frontier]<=a:
-                    if rem[frontier]: stack.append(frontier); pushes+=1
-                    frontier+=1
-                skipped=[]
-                while need and stack:
-                    p=stack[-1]; probes+=1
-                    x=min(need,rem[p],row[p])
-                    if x:
-                        row[p]-=x; rem[p]-=x; need-=x
-                        edges.extend([c,pts[p],s] for _ in range(x))
-                    if not rem[p]: stack.pop(); pops+=1
-                    elif need:  # row[p]==0; only this color cannot use p
-                        skipped.append(stack.pop()); pops+=1
-                while skipped: stack.append(skipped.pop()); pushes+=1
+    r, pre = profile(g, upper)
+    active = [c for c in range(1, g) if r[c]]
+    pending = [[[0] * c for c in range(g)] for _ in range(2)]
+    arcs = [[] for _ in range(g)]
+    for s in range(g - 2):
+        stacks = [[], []]
+        frontier = 0
+        for c in active:
+            if c <= s:
+                continue
+            a = min(s, c - s)
+            while frontier <= min(a, s - 1):
+                stacks[0].append(frontier)
+                stacks[1].append(frontier)
+                frontier += 1
+            if c <= 2 * s:
+                demand = (r[c], r[c])
+            elif c == 2 * s + 1:
+                demand = (1 - int(pre[c]), r[c] - 1)
+            elif c == 2 * s + 3:
+                demand = (0, int(pre[c]))
             else:
-                for p in range(k-1,-1,-1):
-                    if not need: break
-                    probes+=1
-                    x=min(need,rem[p],row[p]); row[p]-=x; rem[p]-=x; need-=x
-                    edges.extend([c,pts[p],s] for _ in range(x))
-            assert not need,(g,c,s,'greedy')
-            row[k]=u
-            if c==t: assert u==0
-    return pts,edges,dict(visits=visits,probes=probes,pushes=pushes,pops=pops)
+                demand = (0, 0)
+
+            for side in range(2):
+                pi = pending[side][c]
+                stack = stacks[side]
+                remaining = demand[side]
+                skipped = None
+
+                # Excess pass, followed by the exceptional single-arc base pass.
+                while remaining and stack:
+                    p = stack.pop()
+                    if pi[p] > (r[c] - 1) * (p < a):
+                        if not (pi[p] > 0 and p < s and p + s < g - 1):
+                            raise RuntimeError("invalid arc placement in excess pass")
+                        pi[p] -= 1
+                        remaining -= 1
+                        arcs[c].append((p, s) if side == 0 else (s, p))
+                    else:
+                        if skipped is not None:
+                            raise RuntimeError("more than one skipped vertex in scan")
+                        skipped = p
+                if remaining:
+                    if not (remaining == 1 and skipped == a - 1 and r[c] == 2 and c <= 2 * s):
+                        raise RuntimeError("unexpected base-pass state")
+                    if not (pi[skipped] > 0 and skipped < s and skipped + s < g - 1):
+                        raise RuntimeError("invalid arc placement in base pass")
+                    pi[skipped] -= 1
+                    remaining = 0
+                    arcs[c].append((skipped, s) if side == 0 else (s, skipped))
+                    skipped = None
+                if skipped is not None:
+                    stack.append(skipped)
+                pi[s] = r[c] - demand[1 - side]
+            if c == s + 1 and (any(pending[0][c]) or any(pending[1][c])):
+                raise RuntimeError("unmatched stubs left after closing cut")
+    return arcs, r
 
 
-def pair_and_color(edges, incidences, colors, neighbors, force=-1):
-    """Two disjoint pairings on local half-edge indices; alternate on paths/cycles.
-    colors/neighbors are integer bucket keys. force is a local index forced to 0.
+def euler_circuits(n, edges):
+    """Hierholzer's algorithm; preserve edge IDs, including loops and parallels."""
+    adj = [[] for _ in range(n)]
+    for i, (u, v) in enumerate(edges):
+        adj[u].append((i, v))
+        adj[v].append((i, u))
+    used = bytearray(len(edges))
+    for root in range(n):
+        if not adj[root]:
+            continue
+        vertices, trail, circuit = [root], [], []
+        while vertices:
+            u = vertices[-1]
+            while adj[u] and used[adj[u][-1][0]]:
+                adj[u].pop()
+            if adj[u]:
+                i, v = adj[u].pop()
+                used[i] = 1
+                vertices.append(v)
+                trail.append((i, u, v))
+            else:
+                vertices.pop()
+                if trail:
+                    circuit.append(trail.pop())
+        if circuit:
+            yield circuit[::-1]
+    if not all(used):
+        raise RuntimeError("Euler circuit traversal missed edges")
+
+
+def perfect_matchings(n, arcs, degree):
+    """Decompose a regular bipartite multigraph into perfect matchings (edge IDs).
+
+    Degree two is handled in linear time by alternating Euler circuits.
+    Otherwise use Hopcroft--Karp, with iterative layered DFS and edge cursors.
+    In this construction the remaining degree is D(n)=O(log n).
     """
-    m=len(incidences); A=[-1]*m; B=[-1]*m
-    for keys, pairs in ((colors,A),(neighbors,B)):
-        pending=[-1]*(max(keys,default=-1)+1)
-        for i,key in enumerate(keys):
-            j=pending[key]
-            if j<0: pending[key]=i
-            else: pairs[i]=j; pairs[j]=i; pending[key]=-1
-        if pairs is A: assert all(v==-1 for v in pending)
-    labels=[-1]*m
-    def run(i):
-        if labels[i]>=0:return
-        labels[i]=0; todo=[i]
-        while todo:
-            v=todo.pop()
-            for w in (A[v],B[v]):
-                if w<0:continue
-                if labels[w]<0:labels[w]=1-labels[v];todo.append(w)
-                else:assert labels[w]!=labels[v]
-    if force>=0:run(force)
-    for i in range(m):run(i)
-    return labels
+    if len(arcs) != n * degree:
+        raise RuntimeError("arc count does not match n * degree")
+    if degree == 0:
+        return
+    if degree == 1:
+        yield list(range(n))
+        return
+    if degree == 2:
+        bipartite = [(u, n + v) for u, v in arcs]
+        factors = [[], []]
+        for circuit in euler_circuits(2 * n, bipartite):
+            if len(circuit) % 2 != 0:
+                raise RuntimeError("odd circuit in bipartite Euler decomposition")
+            for j, (i, _, _) in enumerate(circuit):
+                factors[j % 2].append(i)
+        yield from factors
+        return
 
-
-def split_gl(g,pts,edges):
-    # Internal loops are already fixed between the two distinct block members.
-    # Keep all ordinary halfedge IDs; index 2*e+slot, slot 0 or 1 maps to edge[1:3].
-    sizes=[0]*g
-    for s,t in zip(pts,pts[1:]):sizes[s]=t-s
-    inc=[[] for _ in range(g)]; special=[[] for _ in range(g)]; pairs=[]
-    special_flag=[False]*len(edges)
-    for i,(c,x,y) in enumerate(edges):
-        if x==y:
-            assert sizes[x]==2;edges[i][2]=x+1;continue
-        inc[x].append(2*i);inc[y].append(2*i+1)
-        if sizes[x]==sizes[y]==2 and x+y==g-2:
-            special_flag[i]=True;special[x].append(i);special[y].append(i)
-            pairs.append((x,y,i))
-    for s in pts[:-1]:
-        if sizes[s]==1:continue
-        hs=inc[s]; cs=[]; ns=[]; force=-1
-        for j,h in enumerate(hs):
-            i,slot=divmod(h,2);e=edges[i];cs.append(e[0]);ns.append(g if special_flag[i] else e[2-slot])
-            if special_flag[i] and len(special[s])==1:force=j
-        labels=pair_and_color(edges,hs,cs,ns,force)
-        for h,z in zip(hs,labels):i,slot=divmod(h,2);edges[i][1+slot]=s+z
-    for s in pts[:-1]:
-        ids=special[s]
-        assert len(ids)<=2
-        if len(ids)==2:
-            i,j=ids
-            if edges[i][1]<s:continue # process at smaller original block only
-            assert edges[i][0]==edges[j][0]
-            if any(capacity(g,edges[v][1],edges[v][2])==0 for v in ids):
-                edges[i][2],edges[j][2]=edges[j][2],edges[i][2]
-    return edges
-
-
-def verify_side(g,r,edges):
-    deg=[array('I',[0])*g for _ in range(g)]
-    used=[array('I',[0])*g for _ in range(g)]
-    for c,x,y in edges:
-        assert 0<=x<y<c and r[c]
-        deg[c][x]+=1;deg[c][y]+=1;used[x][y]+=1
-        assert used[x][y]<=capacity(g,x,y)
-    for c in range(1,g):
-        assert all(v==2*r[c] for v in deg[c][:c])
-        assert not any(deg[c][c:])
-
-
-def regular_factors(g,edges,d):
-    """Decompose a 2d-regular multigraph via Euler orientation and bipartite HK.
-    Edges are (x,y), loops and parallel occurrences permitted.
-    """
-    if not d:assert not edges;return []
-    assert len(edges)==g*d
-    if d==1:return [edges]
-    inc=[[] for _ in range(g)]
-    for i,(x,y) in enumerate(edges):inc[x].append(i);inc[y].append(i)
-    seen=bytearray(len(edges)); adj=[[] for _ in range(g)]; target=[0]*len(edges)
-    for root in range(g):
-        v=root
+    adj = [[] for _ in range(n)]
+    for i, (u, v) in enumerate(arcs):
+        adj[u].append((v, i))
+    live = bytearray([1]) * len(arcs)
+    inf = n + 1
+    for _ in range(degree):
+        left, right, chosen = [-1] * n, [-1] * n, [-1] * n
         while True:
-            while inc[v] and seen[inc[v][-1]]:inc[v].pop()
-            if not inc[v]:break
-            e=inc[v].pop();seen[e]=1;x,y=edges[e];w=y if v==x else x
-            adj[v].append(e);target[e]=w;v=w
-        assert v==root
-    assert all(len(a)==d for a in adj)
-    if d==2:
-        # Pair each two-edge star at both bipartite endpoints, then alternate
-        # on the resulting cycles. This is linear, rather than a general HK call.
-        source=[0]*len(edges)
-        for x,ids in enumerate(adj):
-            for e in ids:source[e]=x
-        labels=pair_and_color(edges,range(len(edges)),source,target)
-        result=[[],[]]
-        for e,z in enumerate(labels):result[z].append(edges[e])
-        assert all(len(F)==g for F in result)
-        return result
-    live=bytearray(b'\x01')*len(edges); result=[]
-    sys.setrecursionlimit(max(sys.getrecursionlimit(),2*g+100))
-    for _ in range(d):
-        mate=[-1]*g; rev=[-1]*g; dist=[0]*g; INF=g+1
-        def bfs():
-            queue=deque(); end=INF
-            for x in range(g):
-                dist[x]=0 if mate[x]<0 else INF
-                if mate[x]<0:queue.append(x)
+            # BFS finds the length of the shortest augmenting paths.
+            dist = [inf] * n
+            queue = deque(u for u in range(n) if left[u] == -1)
+            for u in queue:
+                dist[u] = 0
+            limit = inf
             while queue:
-                x=queue.popleft()
-                if dist[x]>=end:continue
-                for e in adj[x]:
-                    if not live[e]:continue
-                    y=target[e];z=rev[y]
-                    if z<0:end=dist[x]+1
-                    elif dist[z]==INF:dist[z]=dist[x]+1;queue.append(z)
-            return end
-        count=0
-        while count<g:
-            end=bfs();assert end<INF
-            ptr=[0]*g
-            def dfs(x):
-                while ptr[x]<len(adj[x]):
-                    e=adj[x][ptr[x]];ptr[x]+=1
-                    if not live[e]:continue
-                    y=target[e];z=rev[y]
-                    if (z<0 and dist[x]+1==end) or (z>=0 and dist[z]==dist[x]+1 and dfs(z)):
-                        mate[x]=e;rev[y]=x;return True
-                dist[x]=INF;return False
-            for x in range(g):
-                if mate[x]<0 and dfs(x):count+=1
-        factor=[]
-        for e in mate:assert live[e];live[e]=0;factor.append(edges[e])
-        result.append(factor)
+                u = queue.popleft()
+                if dist[u] >= limit:
+                    continue
+                for v, i in adj[u]:
+                    if not live[i]:
+                        continue
+                    z = right[v]
+                    if z == -1:
+                        limit = dist[u] + 1
+                    elif dist[z] == inf:
+                        dist[z] = dist[u] + 1
+                        queue.append(z)
+            if limit == inf:
+                break
+
+            # Each adjacency entry is inspected at most once per BFS phase.
+            cursor = [0] * n
+            for root in range(n):
+                if left[root] != -1:
+                    continue
+                path = []
+                u = root
+                while True:
+                    while cursor[u] < len(adj[u]):
+                        v, i = adj[u][cursor[u]]
+                        cursor[u] += 1
+                        if not live[i]:
+                            continue
+                        z = right[v]
+                        if z == -1 and dist[u] + 1 == limit:
+                            path.append((u, v, i))
+                            for x, y, e in path:
+                                left[x], right[y], chosen[x] = y, x, e
+                            break
+                        if z != -1 and dist[z] == dist[u] + 1 and dist[z] < limit:
+                            path.append((u, v, i))
+                            u = z
+                            break
+                    else:
+                        dist[u] = inf
+                        if not path:
+                            break
+                        u, _, _ = path.pop()
+                        continue
+                    if z == -1:
+                        break
+        if not all(i >= 0 for i in chosen):
+            raise RuntimeError("incomplete matching in regular bipartite graph")
+        for i in chosen:
+            live[i] = 0
+        yield chosen
+    if any(live):
+        raise RuntimeError("unused edges after regular bipartite decomposition")
+
+
+def split_derangements(g):
+    """An optimal list of (cut, arcs) in the complete loopless digraph."""
+    if not is_int(g) or g < 1:
+        raise ValueError("order must be a positive integer")
+    if g in (1, 3):
+        return []
+    if g == 5:
+        return [(2, [(0, 1), (1, 0), (2, 3), (3, 4), (4, 2)])]
+    if g % 2 == 0:
+        h = g // 2
+        result = [(2 * c, [(2 * u + z, 2 * v + z) for z in range(2) for u, v in f])
+                  for c, f in split_derangements(h)]
+        for k in range(1, h):
+            f = []
+            for z in range(h):
+                u, v = 2 * z, 2 * ((k - 1 - z) % h) + 1
+                f.extend(((u, v), (v, u)))
+            result.append((2 * k, f))
+        return result
+
+    left, r = one_side(g)
+    right, _ = one_side(g, upper=True)
+    result = []
+    for c in range(1, g):
+        if r[c]:
+            arcs = left[c] + [(g - 1 - u, g - 1 - v) for u, v in right[g - c]]
+            for ids in perfect_matchings(g, arcs, r[c]):
+                result.append((c, [arcs[i] for i in ids]))
+    if len(result) != g - 1 - deficit(g):
+        raise RuntimeError("unexpected split-derangement count")
     return result
 
 
-def odd_packing(g,fast=True,check=True):
-    if g<=3:return [],dict(visits=0,probes=0,pushes=0,pops=0)
-    if g==5:return [(2,[(0,1),(0,1),(2,3),(3,4),(2,4)])],dict(visits=0,probes=0,pushes=0,pops=0)
-    D=deficit(g); sides=[]; stats=dict(visits=0,probes=0,pushes=0,pops=0)
-    for C in (g*D//2,(g*D+1)//2):
-        r=audit(g,C) if check else profile(g,C)[-1]
-        pts,E,counters=block_gl(g,r,fast)
-        for key in stats:stats[key]+=counters[key]
-        split_gl(g,pts,E)
-        if check:verify_side(g,r,E)
-        sides.append((r,E))
-    buckets=[[] for _ in range(g)]
-    for c,x,y in sides[0][1]:buckets[c].append((x,y))
-    for c,x,y in sides[1][1]:buckets[g-c].append((g-1-y,g-1-x))
-    result=[]
-    for c in range(1,g):
-        r=sides[0][0][c]
-        if r:
-            result.extend((c,F) for F in regular_factors(g,buckets[c],r))
-    assert len(result)==g-1-D
-    return result,stats
+def construct_latin(n):
+    """Return an extremal constant-zero-diagonal Latin square of order n."""
+    packing = split_derangements(n)
+    square = [[0] * n for _ in range(n)]
+    for color, (_, arcs) in enumerate(packing, 1):
+        for u, v in arcs:
+            square[u][v] = color
+    residual = [(u, v) for u in range(n) for v in range(n)
+                if u != v and square[u][v] == 0]
+    for color, ids in enumerate(perfect_matchings(n, residual, deficit(n)), len(packing) + 1):
+        for i in ids:
+            u, v = residual[i]
+            square[u][v] = color
+    return square
 
 
-def packing(g,fast=True,check=True):
-    u=g; k=0
-    while u%2==0:u//=2;k+=1
-    factors,stats=odd_packing(u,fast,check)
-    h=u
-    for _ in range(k):
-        factors=[(2*c,[(2*x+b,2*y+b) for x,y in F for b in (0,1)]) for c,F in factors]
-        for c in range(1,h):
-            factors.append((2*c,[(2*z,2*((c-1-z)%h)+1) for z in range(h) for _ in range(2)]))
-        h*=2
-    assert len(factors)==g-1-deficit(g)
-    return factors,stats
+def construct(n):
+    """Return an optimal interval coloring of K_n as (u, v, color) triples."""
+    if not is_int(n) or n < 2 or n % 2:
+        raise ValueError("complete graph order must be an even integer >= 2")
+    g = n // 2
+    factors = split_derangements(g)
+    used = [bytearray(g) for _ in range(g)]
+    for _, arcs in factors:
+        for u, v in arcs:
+            a, b = min(u, v), max(u, v)
+            used[a][b] += 1
 
-
-def construct(n,fast=True,check=True):
-    """Return (maximum span, explicit symmetric edge-color matrix, counters)."""
-    if n<2 or n%2:raise ValueError('n must be positive and even')
-    g=n//2; D=deficit(g); factors,stats=packing(g,fast,check)
-    # Each unordered group pair has two unused occurrences before extra packing.
-    left=[bytearray([2])*g for _ in range(g)]
-    for c,F in factors:
-        for x,y in F:
-            if x>y:x,y=y,x
-            assert x<y and left[x][y];left[x][y]-=1
-    remain=[(x,y) for x in range(g) for y in range(x+1,g) for _ in range(left[x][y])]
+    # Base 2-factors in the second copy of 2K_g, including loops.
     for k in range(g):
-        F=[]
-        for z in range(g):
-            w=(k-z)%g
-            if z==w:F.append((z,z))
-            elif z<w:F.extend([(z,w),(z,w)])
-        factors.append((k+1 if k<g-1 else 0,F))
-    factors.extend((0,F) for F in regular_factors(g,remain,D))
-    assert len(factors)==n-1
-    # Split factors first by increasing cut. Non-split factors follow.
-    factors.sort(key=lambda t:t[0] if t[0] else g)
-    R=2*g-2-D
-    cuts=[c for c,F in factors];assert sum(bool(c) for c in cuts)==R
-    E=[]; inc=[[] for _ in range(g)]
-    for f,(c,F) in enumerate(factors):
-        for x,y in F:
-            i=len(E);E.append([f,2*x,2*y]);inc[x].append(2*i);inc[y].append(2*i+1)
-    # Sequential complete-graph detachment. Each color and neighbor bucket even.
-    for v in range(g):
-        hs=inc[v];cs=[];ns=[]
-        for h in hs:
-            i,b=divmod(h,2);cs.append(E[i][0]);ns.append(E[i][2-b])
-        labels=pair_and_color(E,hs,cs,ns)
-        for h,z in zip(hs,labels):i,b=divmod(h,2);E[i][1+b]=2*v+z
-    colors=[array('I',[0])*n for _ in range(n)]
-    for f,x,y in E:
-        c=cuts[f];col=f+1
-        if c:
-            assert (x<2*c)==(y<2*c)
-            if x>=2*c:col+=n-1
-        assert x!=y and not colors[x][y];colors[x][y]=colors[y][x]=col
-    W=n-1+R
-    if check:verify_coloring(colors,W)
-    return W,colors,stats
+        edges = []
+        for u in range(g):
+            v = (k - u) % g
+            if u == v:
+                edges.append((u, u))
+            elif u < v:
+                edges.extend(((u, v), (u, v)))
+        factors.append((k + 1 if k < g - 1 else None, edges))
+
+    # Euler-orient the unused part of the first copy of 2K_g.
+    residual = [(u, v) for u, v in combinations(range(g), 2)
+                for _ in range(2 - used[u][v])]
+    oriented = [None] * len(residual)
+    for circuit in euler_circuits(g, residual):
+        for i, u, v in circuit:
+            oriented[i] = (u, v)
+    for ids in perfect_matchings(g, oriented, deficit(g)):
+        factors.append((None, [residual[i] for i in ids]))
+    if len(factors) != 2 * g - 1:
+        raise RuntimeError("unexpected 2-factor count")
+
+    # Detach each vertex into two clones by alternating auxiliary Euler circuits.
+    ends, factor_of = [], []
+    incidence = [[] for _ in range(g)]
+    for f, (_, edges) in enumerate(factors):
+        for u, v in edges:
+            i = len(ends)
+            ends.append((u, v))
+            factor_of.append(f)
+            incidence[u].append((i, 0))
+            incidence[v].append((i, 1))
+    labels = [[-1, -1] for _ in ends]
+    for v, half_edges in enumerate(incidence):
+        auxiliary = []
+        for i, z in half_edges:
+            u = ends[i][1 - z]
+            clone = labels[i][1 - z] if u < v else 0
+            auxiliary.append((factor_of[i], len(factors) + 2 * u + clone))
+        for circuit in euler_circuits(len(factors) + 2 * g, auxiliary):
+            if len(circuit) % 2 != 0:
+                raise RuntimeError("odd circuit in auxiliary detachment graph")
+            for j, (edge, _, _) in enumerate(circuit):
+                i, z = half_edges[edge]
+                labels[i][z] = j % 2
+
+    # Bucket-order split factors by cut, then assign the interval colors.
+    buckets = [[] for _ in range(g + 1)]
+    for f, (cut, _) in enumerate(factors):
+        buckets[g if cut is None else cut].append(f)
+    rank = [0] * len(factors)
+    for t, f in enumerate((f for bucket in buckets for f in bucket), 1):
+        rank[f] = t
+    result = []
+    for i, (u, v) in enumerate(ends):
+        f = factor_of[i]
+        t, cut = rank[f], factors[f][0]
+        if cut is not None and u >= cut:
+            if v < cut:
+                raise RuntimeError("edge crosses assigned split cut")
+            t += n - 1
+        a, b = 2 * u + labels[i][0], 2 * v + labels[i][1]
+        result.append((min(a, b), max(a, b), t))
+    return result
 
 
-def verify_coloring(colors,W):
-    n=len(colors);stamp=[-1]*(W+1);used=bytearray(W+1)
-    for i,row in enumerate(colors):
-        lo=W+1;hi=0
-        for j,c in enumerate(row):
-            if i==j:assert c==0;continue
-            assert 1<=c<=W and c==colors[j][i] and stamp[c]!=i,(n,i,j,c)
-            stamp[c]=i;used[c]=1;lo=min(lo,c);hi=max(hi,c)
-        assert hi-lo==n-2,(n,i,lo,hi)
-    assert all(used[1:]);assert W==2*n-3-deficit(n//2)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("n", type=int)
+    parser.add_argument("output", nargs="?", default=None)
+    parser.add_argument("--latin", action="store_true", help="construct a Latin square instead")
+    args = parser.parse_args()
+    rows = construct_latin(args.n) if args.latin else construct(args.n)
+    path = args.output or ("latin.csv" if args.latin else "coloring.csv")
+    with open(path, "w", newline="") as f:
+        writer = csv.writer(f)
+        if not args.latin:
+            writer.writerow(("u", "v", "color"))
+        writer.writerows(rows)
 
 
-if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('n',type=int);p.add_argument('--output',help='CSV of u,v,color (0-based vertices)');p.add_argument('--slow',action='store_true');args=p.parse_args()
-    t=time.perf_counter();W,A,S=construct(args.n,not args.slow);elapsed=time.perf_counter()-t
-    if args.output:
-        with open(args.output,'w',newline='') as f:
-            out=csv.writer(f);out.writerow(['u','v','color']);out.writerows((i,j,A[i][j]) for i in range(args.n) for j in range(i+1,args.n))
-    print(json.dumps(dict(n=args.n,W=W,seconds=elapsed,verified=True,**S)))
+if __name__ == "__main__":
+    main()
